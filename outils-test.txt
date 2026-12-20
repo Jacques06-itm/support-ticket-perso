@@ -1,0 +1,52 @@
+function Appel($methode, $url, $corps, $entetes) {
+  $p = @{ Method = $methode; Uri = "http://localhost:3000$url"; ContentType = "application/json" }
+  if ($corps) { $p.Body = ($corps | ConvertTo-Json) }
+  if ($entetes) { $p.Headers = $entetes }
+  try { return @{ ok = $true; data = (Invoke-RestMethod @p) } }
+  catch { return @{ ok = $false; message = $_.ErrorDetails.Message } }
+}
+function Resultat($titre, $r, $attendu) {
+  $texte = if ($r.ok) { "OK" } else { $r.message }
+  Write-Host "$titre -> $texte   (attendu : $attendu)"
+}
+function CodeInvitation($mail) {
+  $dernier = Get-ChildItem work\mail-outbox\*.json | Sort-Object Name -Descending |
+    ForEach-Object { Get-Content $_.FullName -Raw | ConvertFrom-Json } |
+    Where-Object { $_.to -eq $mail } | Select-Object -First 1
+  if ($dernier.text -match '(?m)^([A-Za-z0-9_-]{43})\s*$') { return $Matches[1] }
+}
+
+function Connexion {
+  $email = Read-Host "Email du Super Admin"
+  $s = Read-Host "Mot de passe du Super Admin" -AsSecureString
+  $mdp = [System.Net.NetworkCredential]::new('', $s).Password
+  $a = Appel Post "/auth/login" @{ email = $email; password = $mdp } $null
+  Remove-Variable mdp, s
+  Resultat "connexion Super Admin" $a "OK"
+  if ($a.ok) { $global:h = @{ Authorization = "Bearer $($a.data.accessToken)" } }
+}
+
+function Inviter {
+  $adresse = (Read-Host "Adresse e-mail a inviter").Trim()
+  $role = (Read-Host "Role (SUPER_ADMIN, ADMIN, AGENT ou USER)").Trim().ToUpper()
+  $r = Appel Post "/users" @{ email = $adresse; role = $role } $global:h
+  Resultat "invitation" $r "OK"
+  if ($r.ok) { "statut d'envoi : $($r.data.invitation.status)" }
+}
+
+function Activer($adresse) {
+  $code = (Read-Host "Code d'invitation recu par e-mail").Trim()
+  $s = Read-Host "Mot de passe choisi par la personne (15 a 128 caracteres)" -AsSecureString
+  $mdp = [System.Net.NetworkCredential]::new('', $s).Password
+  $r = Appel Post "/auth/accept-invitation" @{ token = $code; password = $mdp; confirmPassword = $mdp } $null
+  Resultat "activation" $r "OK"
+  if ($r.ok) {
+    $l = Appel Post "/auth/login" @{ email = $adresse; password = $mdp } $null
+    Resultat "connexion du nouveau compte" $l "OK"
+    if ($l.ok) {
+      $p = Appel Get "/auth/me" $null @{ Authorization = "Bearer $($l.data.accessToken)" }
+      $p.data | Format-List id, email, role
+    }
+  }
+  Remove-Variable mdp, s, code
+}
